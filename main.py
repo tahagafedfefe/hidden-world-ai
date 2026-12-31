@@ -639,22 +639,50 @@ def probe_duration(path):
 
 
 def create_whoosh(path, duration=0.48):
-    """Create a lightweight original transition whoosh; no copyrighted SFX required."""
-    import wave, struct, math, random
+    """Create a safe, lightweight original transition whoosh as 16-bit PCM WAV."""
+    import math
+    import random
+    import struct
+    import wave
+
     rate = 22050
-    frames = int(rate * duration)
+
+    # Accept only finite, positive real durations. Avoid complex/NaN values.
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError, OverflowError):
+        duration = 0.48
+    if not math.isfinite(duration) or duration <= 0:
+        duration = 0.48
+    duration = min(duration, 5.0)
+
+    frames = max(2, int(rate * duration))
+    data = bytearray()
+
+    for i in range(frames):
+        progress = i / (frames - 1)
+        t = i / rate
+
+        # Clamp the sine wave before fractional exponentiation.
+        # A negative float raised to 1.7 becomes complex in Python.
+        envelope_base = max(0.0, math.sin(math.pi * progress))
+        envelope = envelope_base ** 1.7
+
+        frequency = 170.0 - 95.0 * progress
+        tone = math.sin(2.0 * math.pi * frequency * t) * 0.32
+        noise = random.uniform(-1.0, 1.0) * 0.18
+        sample = (tone + noise) * envelope
+
+        # Keep every sample finite and inside signed 16-bit PCM range.
+        if not math.isfinite(sample):
+            sample = 0.0
+        sample = max(-1.0, min(1.0, sample))
+        data.extend(struct.pack("<h", int(sample * 32767)))
+
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(rate)
-        data = bytearray()
-        for i in range(frames):
-            t = i / rate
-            env = math.sin(math.pi * i / max(1, frames - 1)) ** 1.7
-            freq = 170 - 95 * (i / max(1, frames - 1))
-            sample = (math.sin(2 * math.pi * freq * t) * 0.32 +
-                      random.uniform(-1, 1) * 0.18) * env
-            data.extend(struct.pack("<h", int(max(-1, min(1, sample)) * 32767)))
         wav.writeframes(data)
 
 
