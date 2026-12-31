@@ -33,7 +33,7 @@ from google_auth_oauthlib.flow import Flow
 
 app = FastAPI(
     title="Hidden World AI",
-    version="2.2"
+    version="2.3"
 )
 
 
@@ -128,7 +128,7 @@ def home():
     return {
         "project": "Hidden World AI",
         "status": "online",
-        "version": "2.2"
+        "version": "2.3"
     }
 
 
@@ -510,125 +510,72 @@ def make_slide(
     index,
     total
 ):
-
-    img = Image.new(
-        "RGB",
-        (width, height),
-        (9, 17, 35)
-    )
+    """Create a polished documentary-style scene card."""
+    img = Image.new("RGB", (width, height), (7, 12, 27))
 
     try:
-
         draw = ImageDraw.Draw(img)
 
+        # Subtle vertical gradient, drawn in strips to keep memory low.
+        top = (8, 18, 42)
+        bottom = (17, 29, 55)
+        for yy in range(0, height, 4):
+            t = yy / max(1, height - 1)
+            color = tuple(int(top[c] * (1 - t) + bottom[c] * t) for c in range(3))
+            draw.rectangle((0, yy, width, min(height, yy + 4)), fill=color)
+
+        # Atmospheric rings and glow accents.
+        accent = (54, 205, 225)
+        draw.ellipse((int(width * .67), -int(height * .24), int(width * 1.12), int(height * .22)), outline=(20, 91, 126), width=3)
+        draw.ellipse((int(width * .72), -int(height * .18), int(width * 1.06), int(height * .16)), outline=(24, 66, 104), width=2)
+        draw.ellipse((int(width * .80), int(height * .64), int(width * 1.08), int(height * .92)), outline=(22, 79, 111), width=2)
+
         margin = int(width * 0.075)
+        panel = (margin, margin, width - margin, height - margin)
+        draw.rounded_rectangle(panel, radius=max(18, int(width * .035)), fill=(9, 17, 36), outline=(40, 166, 199), width=2)
 
-        draw.rounded_rectangle(
-            (
-                margin,
-                margin,
-                width - margin,
-                height - margin
-            ),
-            radius=20,
-            outline=(66, 190, 220),
-            width=2
-        )
+        small_font = load_font(max(12, int(width * .021)))
+        title_font = load_font(max(22, int(width * .052)))
+        body_font = load_font(max(17, int(width * .032)))
+        label_font = load_font(max(12, int(width * .022)))
 
-        title_font = load_font(
-            max(18, int(width * 0.043))
-        )
+        # Brand and scene counter.
+        draw.rounded_rectangle((margin + 18, margin + 18, margin + 190, margin + 48), radius=12, fill=(13, 48, 69))
+        draw.text((margin + 29, margin + 24), "HIDDEN WORLD AI", font=small_font, fill=(100, 226, 238))
+        counter = f"SCENE {index + 1:02d} / {total:02d}"
+        counter_box = draw.textbbox((0, 0), counter, font=small_font)
+        draw.text((width - margin - 18 - (counter_box[2] - counter_box[0]), margin + 26), counter, font=small_font, fill=(137, 170, 197))
 
-        body_font = load_font(
-            max(16, int(width * 0.031))
-        )
-
-        small_font = load_font(
-            max(12, int(width * 0.019))
-        )
-
-        draw.text(
-            (margin + 18, margin + 22),
-            "HIDDEN WORLD AI",
-            font=small_font,
-            fill=(88, 215, 230)
-        )
-
-        y = margin + int(height * 0.15)
-
-        title_lines = wrap_text(
-            draw,
-            title,
-            title_font,
-            width - 2 * margin - 36
-        )[:3]
-
+        # Small cyan marker and title.
+        y = margin + int(height * .145)
+        draw.rounded_rectangle((margin + 20, y, margin + 27, y + 34), radius=4, fill=accent)
+        title_lines = wrap_text(draw, title, title_font, width - 2 * margin - 66)[:3]
         for line in title_lines:
+            draw.text((margin + 43, y - 2), line, font=title_font, fill=(248, 251, 255), stroke_width=0)
+            y += int(height * .072)
 
-            draw.text(
-                (margin + 18, y),
-                line,
-                font=title_font,
-                fill=(255, 255, 255)
-            )
-
-            y += int(height * 0.055)
-
-        y += int(height * 0.025)
-
-        lines = wrap_text(
-            draw,
-            text,
-            body_font,
-            width - 2 * margin - 36
-        )
-
-        line_height = int(width * 0.043)
-
-        max_lines = max(
-            4,
-            int(
-                (height - y - margin - 65)
-                / line_height
-            )
-        )
-
+        y += int(height * .035)
+        # Body text is deliberately limited to avoid a crowded slide.
+        lines = wrap_text(draw, text, body_font, width - 2 * margin - 54)
+        max_lines = max(3, int((height - y - margin - 92) / max(1, int(width * .045))))
         lines = lines[:max_lines]
-
+        line_height = int(width * .047)
         for line in lines:
-
-            draw.text(
-                (margin + 18, y),
-                line,
-                font=body_font,
-                fill=(214, 225, 238)
-            )
-
+            draw.text((margin + 24, y), line, font=body_font, fill=(208, 222, 239))
             y += line_height
 
-        footer = (
-            f"SCIENCE | {index + 1}/{total}"
-        )
+        # Bottom progress rail and section label.
+        rail_y = height - margin - 48
+        rail_x1 = margin + 22
+        rail_x2 = width - margin - 22
+        draw.rounded_rectangle((rail_x1, rail_y, rail_x2, rail_y + 5), radius=3, fill=(35, 54, 78))
+        progress_x = rail_x1 + int((rail_x2 - rail_x1) * ((index + 1) / max(1, total)))
+        draw.rounded_rectangle((rail_x1, rail_y, max(rail_x1 + 3, progress_x), rail_y + 5), radius=3, fill=accent)
+        draw.text((rail_x1, rail_y + 12), "SCIENCE • EXPLAINED", font=label_font, fill=(117, 153, 183))
+        draw.text((rail_x2 - 28, rail_y + 12), f"{index + 1}/{total}", font=label_font, fill=(117, 153, 183))
 
-        draw.text(
-            (
-                margin + 18,
-                height - margin - 38
-            ),
-            footer,
-            font=small_font,
-            fill=(120, 155, 180)
-        )
-
-        img.save(
-            path,
-            format="JPEG",
-            quality=82,
-            optimize=True
-        )
-
+        img.save(path, format="JPEG", quality=84, optimize=True)
     finally:
-
         img.close()
 
 
@@ -730,6 +677,30 @@ def fmt_srt(seconds):
 # VIDEO BUILDER
 # ==================================================
 
+def probe_duration(media_path):
+    """Read media duration from FFmpeg metadata; fallback to None."""
+    try:
+        result = subprocess.run(
+            [FFMPEG, "-hide_banner", "-i", str(media_path), "-f", "null", "-"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30
+        )
+        match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr or "")
+        if match:
+            hours, minutes, seconds = match.groups()
+            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except Exception:
+        pass
+    return None
+
+
+def ffconcat_quote(path):
+    # FFmpeg concat demuxer uses single-quoted paths.
+    return str(path).replace("'", "'\\''")
+
+
 def build_video(
     script,
     topic,
@@ -737,235 +708,110 @@ def build_video(
     workdir,
     vertical=False
 ):
-
     paragraphs = split_paragraphs(script)
-
     if not paragraphs:
+        raise RuntimeError("The script is empty.")
 
-        raise RuntimeError(
-            "The script is empty."
-        )
-
-    # Lower resolution to reduce memory usage.
-
-    if vertical:
-
-        width, height = 480, 854
-
-    else:
-
-        width, height = 854, 480
-
+    width, height = (480, 854) if vertical else (854, 480)
     audio_files = []
-
     image_files = []
-
+    segment_files = []
     durations = []
-
     srt_entries = []
-
     cursor = 0.0
 
-    # Generate audio and slides one at a time.
-
+    # Generate narration and one still per scene. Keep work sequential for Render RAM.
     for i, paragraph in enumerate(paragraphs):
-
         audio = workdir / f"audio_{i:03d}.mp3"
-
-        asyncio.run(
-            create_audio(
-                paragraph,
-                audio
-            )
-        )
-
-        # Approximate narration duration.
-
-        duration = max(
-            2.5,
-            len(paragraph.split()) / 2.35
-        )
-
+        asyncio.run(create_audio(paragraph, audio))
+        measured = probe_duration(audio)
+        duration = max(2.0, measured if measured else len(paragraph.split()) / 2.35)
         audio_files.append(audio)
 
         image = workdir / f"slide_{i:03d}.jpg"
-
-        make_slide(
-            paragraph,
-            topic,
-            image,
-            width,
-            height,
-            i,
-            len(paragraphs)
-        )
-
+        make_slide(paragraph, topic, image, width, height, i, len(paragraphs))
         image_files.append(image)
-
         durations.append(duration)
 
-        start = cursor
-
-        end = cursor + duration
-
         srt_entries.append(
-            f"{i + 1}\n"
-            f"{fmt_srt(start)} --> {fmt_srt(end)}\n"
-            f"{paragraph}\n"
+            f"{i + 1}\n{fmt_srt(cursor)} --> {fmt_srt(cursor + duration)}\n{paragraph}\n"
         )
+        cursor += duration
 
-        cursor = end
-
-    # Combine audio files.
-
+    # Join audio first, then release individual narration files.
     audio_list = workdir / "audio_list.txt"
-
     audio_list.write_text(
-        "".join(
-            f"file '{path.as_posix()}'\n"
-            for path in audio_files
-        ),
+        "".join(f"file '{ffconcat_quote(p)}'\n" for p in audio_files),
         encoding="utf-8"
     )
-
     combined_audio = workdir / "combined.mp3"
-
     run_ffmpeg([
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        str(audio_list),
-        "-threads",
-        "1",
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        "96k",
-        str(combined_audio)
+        "-y", "-f", "concat", "-safe", "0", "-i", str(audio_list),
+        "-threads", "1", "-c:a", "libmp3lame", "-b:a", "96k", str(combined_audio)
     ])
-
-    # Audio segment files are no longer needed.
-
     for audio in audio_files:
-
         try:
             audio.unlink(missing_ok=True)
-
         except OSError:
             pass
 
-    # Create slideshow input.
-
-    concat_file = workdir / "slides.txt"
-
-    rows = []
-
-    for image, duration in zip(
-        image_files,
-        durations
-    ):
-
-        rows.append(
-            f"file '{image.as_posix()}'"
+    # Render each scene independently: slow Ken-Burns zoom plus fade-to-black
+    # transitions. This avoids decoding every slide at once on the 512 MB plan.
+    for i, (image, duration) in enumerate(zip(image_files, durations)):
+        segment = workdir / f"scene_{i:03d}.mp4"
+        fade = min(0.30, max(0.12, duration / 5.0))
+        fade_out_start = max(0.0, duration - fade)
+        vf = (
+            f"zoompan=z='min(1.0+0.00065*on,1.075)':"
+            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            f"d=1:s={width}x{height}:fps=24,"
+            f"fade=t=in:st=0:d={fade:.3f},"
+            f"fade=t=out:st={fade_out_start:.3f}:d={fade:.3f},"
+            "format=yuv420p"
         )
+        run_ffmpeg([
+            "-y", "-loop", "1", "-framerate", "24", "-t", f"{duration:.3f}",
+            "-i", str(image), "-vf", vf, "-an", "-r", "24",
+            "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
+            "-crf", "30", "-pix_fmt", "yuv420p", str(segment)
+        ])
+        segment_files.append(segment)
 
-        rows.append(
-            f"duration {duration:.3f}"
-        )
+        # Delete source image as soon as its animated scene is rendered.
+        try:
+            image.unlink(missing_ok=True)
+        except OSError:
+            pass
 
-    rows.append(
-        f"file '{image_files[-1].as_posix()}'"
-    )
-
-    concat_file.write_text(
-        "\n".join(rows) + "\n",
+    # Concatenate rendered scenes without re-encoding.
+    clips_list = workdir / "clips.txt"
+    clips_list.write_text(
+        "".join(f"file '{ffconcat_quote(p)}'\n" for p in segment_files),
         encoding="utf-8"
     )
-
-    # Create subtitles.
-
-    srt = workdir / "captions.srt"
-
-    srt.write_text(
-        "\n".join(srt_entries),
-        encoding="utf-8"
-    )
-
-    # Render final video.
-
+    silent_video = workdir / "silent.mp4"
     run_ffmpeg([
-        "-y",
+        "-y", "-f", "concat", "-safe", "0", "-i", str(clips_list),
+        "-c:v", "copy", "-an", "-movflags", "+faststart", str(silent_video)
+    ])
 
-        "-f",
-        "concat",
-
-        "-safe",
-        "0",
-
-        "-i",
-        str(concat_file),
-
-        "-i",
-        str(combined_audio),
-
-        "-i",
-        str(srt),
-
-        "-vf",
-        "fps=24,format=yuv420p",
-
-        "-c:v",
-        "libx264",
-
-        "-threads",
-        "1",
-
-        "-preset",
-        "ultrafast",
-
-        "-crf",
-        "30",
-
-        "-c:a",
-        "aac",
-
-        "-b:a",
-        "96k",
-
-        "-c:s",
-        "mov_text",
-
-        "-shortest",
-
-        "-movflags",
-        "+faststart",
-
+    # Keep captions as a selectable YouTube subtitle track. Their timing now
+    # follows measured narration duration rather than a rough word estimate.
+    srt = workdir / "captions.srt"
+    srt.write_text("\n".join(srt_entries), encoding="utf-8")
+    run_ffmpeg([
+        "-y", "-i", str(silent_video), "-i", str(combined_audio), "-i", str(srt),
+        "-map", "0:v:0", "-map", "1:a:0", "-map", "2:0",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-c:s", "mov_text",
+        "-metadata:s:s:0", "language=eng", "-shortest", "-movflags", "+faststart",
         str(output)
     ])
 
-    # Delete intermediate files after rendering.
-
-    for image in image_files:
-
-        try:
-            image.unlink(missing_ok=True)
-
-        except OSError:
-            pass
-
-    for path in [
-        audio_list,
-        combined_audio,
-        concat_file,
-        srt
-    ]:
-
+    # Release temporary render files before returning to upload stage.
+    for path in [*segment_files, *image_files, audio_list, combined_audio,
+                 clips_list, silent_video, srt]:
         try:
             path.unlink(missing_ok=True)
-
         except OSError:
             pass
 
