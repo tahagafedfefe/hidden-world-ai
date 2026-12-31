@@ -375,13 +375,13 @@ def youtube_client():
 # CINEMATIC EDITING PIPELINE
 # ==================================================
 
-PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "").strip()
-PEXELS_MAX_SCENES = max(1, min(20, int(os.getenv("PEXELS_MAX_SCENES", "10"))))
-PEXELS_MAX_DOWNLOAD_MB = max(5, min(40, int(os.getenv("PEXELS_MAX_DOWNLOAD_MB", "22"))))
+PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "").strip()
+PIXABAY_MAX_SCENES = max(1, min(20, int(os.getenv("PIXABAY_MAX_SCENES", "10"))))
+PIXABAY_MAX_DOWNLOAD_MB = max(5, min(40, int(os.getenv("PIXABAY_MAX_DOWNLOAD_MB", "22"))))
 MUSIC_FILE = os.getenv("MUSIC_FILE", "").strip()
 MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
 VIDEO_FPS = 24
-PEXELS_CREDITS = []
+PIXABAY_CREDITS = []
 
 
 def split_paragraphs(script: str, words_per_scene: int = 24):
@@ -555,60 +555,51 @@ def _search_terms(topic, paragraph):
     return " ".join(unique[:5]) or topic[:80]
 
 
-def fetch_pexels_clip(query, orientation, destination):
-    """Search and download one small Pexels clip. Returns credit metadata or None."""
-    if not PEXELS_API_KEY:
+def fetch_pixabay_clip(query, orientation, destination):
+    """Search and download one Pixabay MP4 clip. Returns credit metadata or None."""
+    if not PIXABAY_API_KEY:
         return None
     try:
         response = requests.get(
-            "https://api.pexels.com/v1/videos/search",
-            headers={"Authorization": PEXELS_API_KEY},
-            params={"query": query, "orientation": orientation, "size": "small", "per_page": 5},
+            "https://pixabay.com/api/videos/",
+            params={"key": PIXABAY_API_KEY, "q": query, "video_type": "film",
+                    "safesearch": "true", "per_page": 5, "order": "popular"},
             timeout=25,
         )
         response.raise_for_status()
-        videos = response.json().get("videos", [])
-        if not videos:
-            return None
-
-        # Prefer an MP4 rendition near output resolution and avoid oversized downloads.
+        hits = response.json().get("hits", [])
         candidates = []
-        for video in videos:
-            for vf in video.get("video_files", []):
-                link = vf.get("link")
-                width = int(vf.get("width") or 0)
-                height = int(vf.get("height") or 0)
-                file_type = (vf.get("file_type") or "").lower()
-                if link and ("mp4" in file_type or link.lower().split("?")[0].endswith(".mp4")):
-                    candidates.append((width * height, width, height, link, video))
+        for hit in hits:
+            for variant_name in ("medium", "small", "large"):
+                vf = (hit.get("videos") or {}).get(variant_name) or {}
+                link = vf.get("url")
+                width, height = int(vf.get("width") or 0), int(vf.get("height") or 0)
+                if link and width > 0 and height > 0:
+                    matches = height >= width if orientation == "portrait" else width >= height
+                    if matches:
+                        candidates.append((width * height, width, height, link, hit))
         if not candidates:
             return None
-        # Smallest usable HD/SD variant keeps Render memory and disk usage predictable.
-        candidates.sort(key=lambda x: (abs(x[1] - (720 if orientation == "portrait" else 960)),
-                                       x[0]))
-        selected = next((c for c in candidates if c[0] <= 1280 * 720), candidates[0])
-        _, _, _, url, video = selected
-
+        candidates.sort(key=lambda item: (
+            abs(item[1] - (720 if orientation == "portrait" else 960)), item[0]))
+        selected = next((item for item in candidates if item[0] <= 1280 * 720), candidates[0])
+        _, _, _, url, hit = selected
         with requests.get(url, stream=True, timeout=(15, 90)) as download:
             download.raise_for_status()
-            total = 0
-            limit = PEXELS_MAX_DOWNLOAD_MB * 1024 * 1024
+            total, limit = 0, PIXABAY_MAX_DOWNLOAD_MB * 1024 * 1024
             with open(destination, "wb") as handle:
                 for block in download.iter_content(256 * 1024):
                     if not block:
                         continue
                     total += len(block)
                     if total > limit:
-                        raise RuntimeError("Pexels clip exceeded download size limit")
+                        raise RuntimeError("Pixabay clip exceeded download size limit")
                     handle.write(block)
-
-        user = video.get("user") or {}
-        credit = {
-            "creator": user.get("name", "Pexels contributor"),
-            "url": user.get("url", "https://www.pexels.com"),
-            "video_url": video.get("url", "https://www.pexels.com/videos/"),
+        return {
+            "creator": str(hit.get("user", "Pixabay contributor")),
+            "url": "https://pixabay.com",
+            "video_url": hit.get("pageURL", "https://pixabay.com/videos/"),
         }
-        return credit
     except Exception:
         try:
             Path(destination).unlink(missing_ok=True)
@@ -667,8 +658,22 @@ def create_whoosh(path, duration=0.48):
         wav.writeframes(data)
 
 
+def _safe_real(value, name, default):
+    """Return a finite real number; reject complex/non-numeric values safely."""
+    import math
+    try:
+        if isinstance(value, complex):
+            raise ValueError(f"{name} must be a real number, not complex")
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"{name} must be finite")
+        return number
+    except (TypeError, ValueError, OverflowError):
+        return float(default)
+
+
 def render_scene(clip, audio, overlay, output, width, height, duration, whoosh=None):
-    duration = max(1.0, float(duration))
+    duration = max(1.0, _safe_real(duration, "duration", 3.0))
     fade_out = max(0.45, duration - 0.32)
     if clip and Path(clip).suffix.lower() in {".jpg", ".jpeg", ".png"}:
         input_args = ["-loop", "1", "-i", str(clip)]
@@ -717,7 +722,7 @@ def render_scene(clip, audio, overlay, output, width, height, duration, whoosh=N
 
 def build_video(script, topic, output, workdir, vertical=False):
     """Build a scene-based documentary edit with stock footage, graphics and sound design."""
-    global PEXELS_CREDITS
+    global PIXABAY_CREDITS
     paragraphs = split_paragraphs(script, words_per_scene=22 if vertical else 28)
     if not paragraphs:
         raise RuntimeError("The script is empty.")
@@ -729,7 +734,7 @@ def build_video(script, topic, output, workdir, vertical=False):
     create_whoosh(whoosh)
     segment_files = []
     cached_clips = []
-    PEXELS_CREDITS = []
+    PIXABAY_CREDITS = []
     clip_searches = 0
 
     for i, paragraph in enumerate(paragraphs):
@@ -739,15 +744,15 @@ def build_video(script, topic, output, workdir, vertical=False):
 
         clip = None
         # Search only a bounded number of unique scenes to respect API quotas.
-        if PEXELS_API_KEY and clip_searches < PEXELS_MAX_SCENES:
+        if PIXABAY_API_KEY and clip_searches < PIXABAY_MAX_SCENES:
             clip_path = workdir / f"stock_{i:03d}.mp4"
-            credit = fetch_pexels_clip(_search_terms(topic, paragraph), orientation, clip_path)
+            credit = fetch_pixabay_clip(_search_terms(topic, paragraph), orientation, clip_path)
             clip_searches += 1
             if credit:
                 clip = clip_path
                 cached_clips.append(clip_path)
-                if credit not in PEXELS_CREDITS:
-                    PEXELS_CREDITS.append(credit)
+                if credit not in PIXABAY_CREDITS:
+                    PIXABAY_CREDITS.append(credit)
         # Reuse an already-downloaded clip if this particular search had no result.
         if clip is None and cached_clips:
             clip = cached_clips[i % len(cached_clips)]
@@ -781,12 +786,13 @@ def build_video(script, topic, output, workdir, vertical=False):
         encoding="utf-8"
     )
     silent_music = Path(MUSIC_FILE) if MUSIC_FILE else None
+    music_volume = max(0.0, min(0.25, _safe_real(MUSIC_VOLUME, "MUSIC_VOLUME", 0.10)))
     if silent_music and silent_music.is_file():
         run_ffmpeg([
             "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
             "-stream_loop", "-1", "-i", str(silent_music),
             "-filter_complex",
-            f"[0:a]volume=1.0[voice];[1:a]volume={max(0.0, min(0.25, MUSIC_VOLUME)):.3f}[music];"
+            f"[0:a]volume=1.0[voice];[1:a]volume={music_volume:.3f}[music];"
             "[voice][music]amix=inputs=2:duration=first:dropout_transition=2[a]",
             "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac",
             "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(output)
@@ -1126,10 +1132,10 @@ def create_and_upload(
                 "Sources returned by the research step:\n"
 
                 f"{source_text}\n\n"
-                + ("Stock footage credits (Pexels):\n" + "\n".join(
-                    f"Video by {c['creator']} — {c['video_url']}" for c in PEXELS_CREDITS
-                ) + "\n\nPhotos/videos provided by Pexels: https://www.pexels.com\n\n"
-                   if PEXELS_CREDITS else "")
+                + ("Stock footage credits (Pixabay):\n" + "\n".join(
+                    f"Video by {c['creator']} — {c['video_url']}" for c in PIXABAY_CREDITS
+                ) + "\n\nPhotos/videos provided by Pixabay: https://www.pixabay.com\n\n"
+                   if PIXABAY_CREDITS else "")
                 + "#science #space #education"
             )
 
@@ -1178,9 +1184,9 @@ def create_and_upload(
             "privacy": PRIVACY_STATUS,
             "uploads": results,
             "visuals": (
-                "Pexels stock footage + motion graphics"
-                if PEXELS_CREDITS
-                else "Motion-graphics fallback; set PEXELS_API_KEY for stock footage"
+                "Pixabay stock footage + motion graphics"
+                if PIXABAY_CREDITS
+                else "Motion-graphics fallback; set PIXABAY_API_KEY for stock footage"
             ),
 
             "note": (
@@ -1201,10 +1207,11 @@ def create_and_upload(
         )
 
     except Exception as e:
-
+        import traceback
+        traceback.print_exc()
         raise HTTPException(
             status_code=500,
-            detail=f"Video pipeline failed: {str(e)}"
+            detail=f"Video pipeline failed: {type(e).__name__}: {str(e)}"
         )
 
     finally:
