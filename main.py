@@ -33,7 +33,7 @@ from google_auth_oauthlib.flow import Flow
 
 app = FastAPI(
     title="Hidden World AI",
-    version="3.0"
+    version="4.0"
 )
 
 
@@ -128,7 +128,7 @@ def home():
     return {
         "project": "Hidden World AI",
         "status": "online",
-        "version": "3.0"
+        "version": "4.0"
     }
 
 
@@ -380,11 +380,17 @@ PIXABAY_MAX_SCENES = max(1, min(20, int(os.getenv("PIXABAY_MAX_SCENES", "10"))))
 PIXABAY_MAX_DOWNLOAD_MB = max(5, min(40, int(os.getenv("PIXABAY_MAX_DOWNLOAD_MB", "22"))))
 MUSIC_FILE = os.getenv("MUSIC_FILE", "").strip()
 MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
-VIDEO_FPS = 24
+# Full-HD delivery. Encoding remains sequential and single-threaded to stay
+# within Render's small-memory instances.
+VIDEO_FPS = 30
+LANDSCAPE_SIZE = (1920, 1080)
+PORTRAIT_SIZE = (1080, 1920)
+VIDEO_CRF = max(18, min(28, int(os.getenv("VIDEO_CRF", "23"))))
+VIDEO_PRESET = os.getenv("VIDEO_PRESET", "ultrafast")
 PIXABAY_CREDITS = []
 
 
-def split_paragraphs(script: str, words_per_scene: int = 24):
+def split_paragraphs(script: str, words_per_scene: int = 20):
     """Split narration into short visual beats, preserving sentence boundaries."""
     text = re.sub(r"\s+", " ", script).strip()
     if not text:
@@ -580,9 +586,15 @@ def fetch_pixabay_clip(query, orientation, destination):
                         candidates.append((width * height, width, height, link, hit))
         if not candidates:
             return None
+        # Prefer the highest practical source resolution up to Full HD. Avoid
+        # 4K originals on 512 MB hosts; FFmpeg will crop/reframe to the target.
+        target_pixels = 1080 * 1920 if orientation == "portrait" else 1920 * 1080
         candidates.sort(key=lambda item: (
-            abs(item[1] - (720 if orientation == "portrait" else 960)), item[0]))
-        selected = next((item for item in candidates if item[0] <= 1280 * 720), candidates[0])
+            item[0] > target_pixels,
+            abs(item[0] - target_pixels),
+            -item[0]
+        ))
+        selected = candidates[0]
         _, _, _, url, hit = selected
         with requests.get(url, stream=True, timeout=(15, 90)) as download:
             download.raise_for_status()
@@ -614,7 +626,9 @@ async def create_audio(text, output):
 
 
 def run_ffmpeg(args, timeout=900):
-    command = [FFMPEG, "-hide_banner", "-loglevel", "error", "-filter_threads", "1", *args]
+    command = [FFMPEG, "-hide_banner", "-loglevel", "error",
+               "-threads", "1", "-filter_threads", "1",
+               "-filter_complex_threads", "1", *args]
     try:
         process = subprocess.run(command, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.PIPE, text=True, timeout=timeout)
@@ -639,50 +653,27 @@ def probe_duration(path):
 
 
 def create_whoosh(path, duration=0.48):
-    """Create a safe, lightweight original transition whoosh as 16-bit PCM WAV."""
-    import math
-    import random
-    import struct
-    import wave
-
+    """Create a lightweight original transition whoosh; no copyrighted SFX required."""
+    import wave, struct, math, random
     rate = 22050
-
-    # Accept only finite, positive real durations. Avoid complex/NaN values.
-    try:
-        duration = float(duration)
-    except (TypeError, ValueError, OverflowError):
-        duration = 0.48
-    if not math.isfinite(duration) or duration <= 0:
-        duration = 0.48
-    duration = min(duration, 5.0)
-
-    frames = max(2, int(rate * duration))
-    data = bytearray()
-
-    for i in range(frames):
-        progress = i / (frames - 1)
-        t = i / rate
-
-        # Clamp the sine wave before fractional exponentiation.
-        # A negative float raised to 1.7 becomes complex in Python.
-        envelope_base = max(0.0, math.sin(math.pi * progress))
-        envelope = envelope_base ** 1.7
-
-        frequency = 170.0 - 95.0 * progress
-        tone = math.sin(2.0 * math.pi * frequency * t) * 0.32
-        noise = random.uniform(-1.0, 1.0) * 0.18
-        sample = (tone + noise) * envelope
-
-        # Keep every sample finite and inside signed 16-bit PCM range.
-        if not math.isfinite(sample):
-            sample = 0.0
-        sample = max(-1.0, min(1.0, sample))
-        data.extend(struct.pack("<h", int(sample * 32767)))
-
+    frames = int(rate * duration)
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(rate)
+        data = bytearray()
+        for i in range(frames):
+            t = i / rate
+            env_base = max(0.0, math.sin(math.pi * i / max(1, frames - 1)))
+            env = env_base ** 1.7
+            freq = 170 - 95 * (i / max(1, frames - 1))
+            sample = (math.sin(2 * math.pi * freq * t) * 0.32 +
+                      random.uniform(-1, 1) * 0.18) * env
+            sample = float(sample)
+            if not math.isfinite(sample):
+                sample = 0.0
+            sample = max(-1.0, min(1.0, sample))
+            data.extend(struct.pack("<h", int(sample * 32767)))
         wav.writeframes(data)
 
 
@@ -714,13 +705,13 @@ def render_scene(clip, audio, overlay, output, width, height, duration, whoosh=N
     if whoosh:
         args += ["-i", str(whoosh)]
         audio_filter = (
-            f"[1:a]aresample=44100,afade=t=in:st=0:d=0.06,afade=t=out:st={fade_out:.3f}:d=0.28[voice];"
+            f"[1:a]aresample=44100,loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.06,afade=t=out:st={fade_out:.3f}:d=0.28[voice];"
             f"[3:a]adelay=80|80,volume=0.24[fx];"
             "[voice][fx]amix=inputs=2:duration=first:dropout_transition=0[a]"
         )
     else:
         audio_filter = (
-            f"[1:a]aresample=44100,afade=t=in:st=0:d=0.06,"
+            f"[1:a]aresample=44100,loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.06,"
             f"afade=t=out:st={fade_out:.3f}:d=0.28[a]"
         )
     if clip and Path(clip).suffix.lower() in {".jpg", ".jpeg", ".png"}:
@@ -733,7 +724,7 @@ def render_scene(clip, audio, overlay, output, width, height, duration, whoosh=N
     video_filter = (
         f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
         f"crop={width}:{height},setsar=1,{motion_filter}"
-        f"eq=contrast=1.10:saturation=1.18:brightness=-0.035,"
+        f"eq=contrast=1.08:saturation=1.14:brightness=-0.025,"
         f"fade=t=in:st=0:d=0.28,fade=t=out:st={fade_out:.3f}:d=0.28[base];"
         "[2:v]format=rgba,fade=t=in:st=0:d=0.42:alpha=1[graphics];"
         "[base][graphics]overlay=0:0:shortest=1,format=yuv420p[v]"
@@ -741,7 +732,7 @@ def render_scene(clip, audio, overlay, output, width, height, duration, whoosh=N
     run_ffmpeg(args + [
         "-filter_complex", video_filter + ";" + audio_filter,
         "-map", "[v]", "-map", "[a]", "-t", f"{duration:.3f}",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27",
+        "-c:v", "libx264", "-preset", VIDEO_PRESET, "-crf", str(VIDEO_CRF),
         "-threads", "1", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
         "-movflags", "+faststart", str(output)
@@ -751,11 +742,13 @@ def render_scene(clip, audio, overlay, output, width, height, duration, whoosh=N
 def build_video(script, topic, output, workdir, vertical=False):
     """Build a scene-based documentary edit with stock footage, graphics and sound design."""
     global PIXABAY_CREDITS
-    paragraphs = split_paragraphs(script, words_per_scene=22 if vertical else 28)
+    # Short-form needs faster visual changes; long-form gets slightly longer
+    # shots so narration remains readable without a slideshow feel.
+    paragraphs = split_paragraphs(script, words_per_scene=17 if vertical else 24)
     if not paragraphs:
         raise RuntimeError("The script is empty.")
 
-    width, height = (540, 960) if vertical else (960, 540)
+    width, height = PORTRAIT_SIZE if vertical else LANDSCAPE_SIZE
     orientation = "portrait" if vertical else "landscape"
     workdir.mkdir(parents=True, exist_ok=True)
     whoosh = workdir / "whoosh.wav"
@@ -814,13 +807,13 @@ def build_video(script, topic, output, workdir, vertical=False):
         encoding="utf-8"
     )
     silent_music = Path(MUSIC_FILE) if MUSIC_FILE else None
-    music_volume = max(0.0, min(0.25, _safe_real(MUSIC_VOLUME, "MUSIC_VOLUME", 0.10)))
+    music_volume = max(0.0, min(0.18, _safe_real(MUSIC_VOLUME, "MUSIC_VOLUME", 0.08)))
     if silent_music and silent_music.is_file():
         run_ffmpeg([
             "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
             "-stream_loop", "-1", "-i", str(silent_music),
             "-filter_complex",
-            f"[0:a]volume=1.0[voice];[1:a]volume={music_volume:.3f}[music];"
+            f"[0:a]loudnorm=I=-16:TP=-1.5:LRA=11[voice];[1:a]volume={music_volume:.3f}[music];"
             "[voice][music]amix=inputs=2:duration=first:dropout_transition=2[a]",
             "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac",
             "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(output)
@@ -838,6 +831,34 @@ def build_video(script, topic, output, workdir, vertical=False):
         except OSError:
             pass
     return output
+
+
+def build_youtube_package(topic, script, fmt, source_text):
+    """Create honest, searchable upload metadata without fabricated metrics."""
+    clean_topic = re.sub(r"\s+", " ", topic).strip()
+    prefix = "#Shorts " if fmt == "short" else ""
+    suffix = " | Hidden World AI" if fmt == "long" else ""
+    title = (prefix + clean_topic + suffix)[:100]
+
+    # Use meaningful topic terms as tags; avoid generic keyword stuffing.
+    stop = {"what", "would", "happen", "if", "the", "and", "for", "with", "from", "that", "this", "when", "does", "could", "should"}
+    topic_terms = []
+    for word in re.findall(r"[A-Za-z0-9]{3,}", clean_topic.lower()):
+        if word not in stop and word not in topic_terms:
+            topic_terms.append(word)
+    tags = ["science", "science explained", "space", "educational documentary", *topic_terms, "Hidden World AI"]
+    tags = list(dict.fromkeys(tags))[:20]
+
+    first_sentence = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", script).strip())[0][:220]
+    description = (
+        f"{clean_topic}\n\n"
+        f"{first_sentence}\n\n"
+        "Explore the science behind this scenario in this Hidden World AI video. "
+        "Visuals are illustrative; check the cited sources for scientific context.\n\n"
+        f"Research sources:\n{source_text[:2500]}\n\n"
+        "#science #space #education"
+    )
+    return title, description[:5000], tags
 
 
 # YOUTUBE UPLOAD
@@ -1132,48 +1153,20 @@ def create_and_upload(
                 vertical=is_short
             )
 
+            # Basic render QA before any external upload.
+            if not output.is_file() or output.stat().st_size < 50_000:
+                raise RuntimeError(f"Rendered {fmt} video is missing or unexpectedly small.")
+
             # Upload video.
 
-            prefix = (
-                "#Shorts "
-                if is_short
-                else ""
+            title, description, tags = build_youtube_package(
+                data.topic, video_script, fmt, source_text
             )
-
-            title = (
-                prefix
-                + data.topic
-                + (
-                    " | Hidden World AI"
-                    if not is_short
-                    else ""
-                )
-            )[:100]
-
-            description = (
-                f"{data.topic}\n\n"
-
-                "AI-assisted educational video. "
-                "Please verify scientific details against "
-                "the cited sources before relying on them.\n\n"
-
-                "Sources returned by the research step:\n"
-
-                f"{source_text}\n\n"
-                + ("Stock footage credits (Pixabay):\n" + "\n".join(
+            if PIXABAY_CREDITS:
+                credits = "Stock footage credits (Pixabay):\n" + "\n".join(
                     f"Video by {c['creator']} — {c['video_url']}" for c in PIXABAY_CREDITS
-                ) + "\n\nPhotos/videos provided by Pixabay: https://www.pixabay.com\n\n"
-                   if PIXABAY_CREDITS else "")
-                + "#science #space #education"
-            )
-
-            tags = [
-                "science",
-                "education",
-                "space",
-                "facts",
-                "Hidden World AI"
-            ]
+                ) + "\n\nSource: https://pixabay.com\n\n"
+                description = (description + "\n\n" + credits)[:5000]
 
             result = upload_video(
                 output,
@@ -1212,10 +1205,16 @@ def create_and_upload(
             "privacy": PRIVACY_STATUS,
             "uploads": results,
             "visuals": (
-                "Pixabay stock footage + motion graphics"
+                "Pixabay stock footage + motion graphics + cinematic sound design"
                 if PIXABAY_CREDITS
                 else "Motion-graphics fallback; set PIXABAY_API_KEY for stock footage"
             ),
+            "export": {
+                "long": "1920x1080 Full HD, 30 fps",
+                "short": "1080x1920 Full HD, 30 fps",
+                "video_codec": "H.264",
+                "quality_crf": VIDEO_CRF
+            },
 
             "note": (
                 "Review videos in YouTube Studio before "
